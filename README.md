@@ -121,6 +121,7 @@ Everything is an ordinary setting in **Settings → Plugins → Gearshift**. The
 |---|---|---|
 | Enable Gearshift | on | Master switch. |
 | Start new threads with Gearshift on | on | Turn this off to route only the threads you switch on yourself. |
+| Projects where threads start with Gearshift off | empty | Project IDs, comma- or space-separated. Their threads are left alone (no routing, no note, no spawn tool) unless you switch a thread on. Use it for crew threads whose model is set at spawn. |
 | A model picked by hand wins | on | If you change the model picker before sending, that message keeps your choice. |
 | Route messages from other agents | on | Also route messages that other agents send into a thread. |
 | Don't downshift above this many context tokens | 60,000 | Keeps long threads on their current model so their cache isn't wasted. Matters for a tiered ladder; under the default gears the model is the same at every tier. 0 turns this off. |

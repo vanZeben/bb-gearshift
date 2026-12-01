@@ -164,6 +164,7 @@ knob is a form control.
 |---|---|---|---|
 | `enabled` | boolean | true | Enable Gearshift |
 | `defaultOn` | boolean | true | Start new threads with Gearshift on |
+| `offProjects` | string | "" | Project IDs whose threads start off; the per-thread toggle still wins |
 | `respectManualPicks` | boolean | true | A model picked by hand wins |
 | `routeAgentMessages` | boolean | true | Route messages from other agents |
 | `holdAboveTokens` | number (int ≥ 0) | 60000 | Don't downshift threads above this many context tokens (0 = never hold) |
