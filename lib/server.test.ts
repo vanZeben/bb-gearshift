@@ -15,7 +15,7 @@ const sdkModels = CLAUDE_CATALOG.map((m) => ({
   supportedServiceTiers: m.serviceTiers.map((id) => ({ id })),
 }));
 
-interface Opts { settings?: Record<string, boolean | number>; models?: (a: Record<string, unknown>) => Promise<unknown>; defaults?: () => Promise<unknown>; threads?: Record<string, unknown>; hosts?: unknown[] }
+interface Opts { settings?: Record<string, boolean | number | string>; models?: (a: Record<string, unknown>) => Promise<unknown>; defaults?: () => Promise<unknown>; threads?: Record<string, unknown>; hosts?: unknown[] }
 
 async function setup(o: Opts = {}) {
   // In-memory queue model: rows the plugin can list and amend.
@@ -182,6 +182,20 @@ describe("thread toggle and defaults", () => {
     await s.harness.behavior.callRpc("setThreadEnabled", { threadId: T, enabled: false });
     expect(await s.hook(s.ctx(SMALL))).toEqual({ action: "proceed" });
     expect(s.decisions()[0]!.action).toBe("off");
+  });
+
+  it("offProjects turns untouched threads in those projects off, and the thread toggle still wins", async () => {
+    const s = await setup({ settings: { offProjects: "proj_crew, proj_other" } });
+    const inCrew = (text: string) => s.ctx(text, { thread: { id: T, providerId: PROVIDER, projectId: "proj_crew" } });
+    expect(await s.hook(inCrew(SMALL))).toEqual({ action: "proceed" });
+    expect(s.decisions()[0]!.action).toBe("off");
+    await s.harness.behavior.callRpc("setThreadEnabled", { threadId: T, enabled: true });
+    expect(await s.hook(inCrew(SMALL))).toMatchObject({ action: "wait" });
+  });
+
+  it("offProjects leaves threads in other projects on", async () => {
+    const s = await setup({ settings: { offProjects: "proj_crew" } });
+    expect(await s.hook(s.ctx(SMALL, { thread: { id: T, providerId: PROVIDER, projectId: "proj_home" } }))).toMatchObject({ action: "wait" });
   });
 
   it("defaultOn=false makes an untouched thread off", async () => {

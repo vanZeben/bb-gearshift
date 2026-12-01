@@ -61,6 +61,7 @@ export default async function plugin(bb: BbPluginApi) {
     holdAboveTokens: { type: "number", label: "Don't downshift threads above this many context tokens (0 = never hold)", description: "Switching to a cheaper model on a big context re-reads it uncached, so Gearshift keeps the current model instead.", default: 60000, experimental_schema: z.number().int().min(0) },
     holdEffortFollowsMessage: { type: "boolean", label: "Lower the effort of held messages to their own size", description: "On a long thread Gearshift keeps the model (switching would re-read the context uncached), but a smaller message still gets its own lower effort. Claude Code sends the effort inside the conversation, so the cache stays valid on models that support per-turn effort.", default: true },
     downshiftBias: { type: "boolean", label: "Lean to the lower tier on borderline messages", description: "A message at the very bottom of its size band, or with no clear signal, runs one tier lower. Never higher, and never below trivial.", default: true },
+    offProjects: { type: "string", label: "Projects where threads start with Gearshift off", description: "Project IDs, separated by commas or spaces. Threads in these projects are not routed unless you turn Gearshift on for the thread. Use it for crew threads whose model is set when they are spawned.", default: "" },
     routeNotes: { type: "boolean", label: "Add a team note to medium and larger messages", description: "Tells the agent which sub-agent roles to spawn (gearshift_spawn), on which models, with what budgets. Invisible in the chat.", default: true },
     retentionDays: { type: "number", label: "Days of history kept", description: "Routing decisions older than this are deleted.", default: 90, experimental_schema: z.number().int().min(1).max(3650) },
   });
@@ -208,7 +209,15 @@ export default async function plugin(bb: BbPluginApi) {
     armed.delete(hit[0]);
     return hit[1].enabled;
   }
-  const threadOn = (threadId: string) => store.getPref(threadId) ?? compiled.policy.routing.defaultOn;
+  // Projects that start off (setting), and the project of each thread seen, so threadOn works from a thread id alone.
+  const offProjects = () => new Set(String(cfg.offProjects ?? "").split(/[\s,]+/).filter(Boolean));
+  const threadProject = new Map<string, string>();
+  const noteProject = (threadId: string, projectId: string | null | undefined) => { if (projectId) threadProject.set(threadId, projectId); };
+  const defaultFor = (threadId: string) => {
+    const project = threadProject.get(threadId);
+    return project && offProjects().has(project) ? false : compiled.policy.routing.defaultOn;
+  };
+  const threadOn = (threadId: string) => store.getPref(threadId) ?? defaultFor(threadId);
 
   // ---- baseline + usage ------------------------------------------------
   const baselineFor = (providerId: string, catalog: CatalogModel[] | null) =>
@@ -319,9 +328,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   // Sub-agents never get the spawn tool, and nothing is offered while Gearshift is off for the thread.
   bb.agents.configure((c) => {
+    noteProject(c.thread.id, c.project?.id);
     const child = !!store.runForChild(c.thread.id) || (!!c.thread.parentThreadId && isPendingSpawn(c.thread.parentThreadId, c.provider.model));
     const on = cfg.enabled && threadOn(c.thread.id);
-    return { tools: !child && on ? ["gearshift_spawn"] : [], skills: ["gearshift"] };
+    // A thread in an off project that nobody turned on gets nothing from Gearshift, not even the skill listing.
+    const quiet = !on && !!c.project?.id && offProjects().has(c.project.id) && store.getPref(c.thread.id) === null;
+    return { tools: !child && on ? ["gearshift_spawn"] : [], skills: quiet ? [] : ["gearshift"] };
   });
 
   /** Catalogs for every provider the team's roles run on (the parent's is passed in). */
@@ -514,6 +526,7 @@ export default async function plugin(bb: BbPluginApi) {
         if (unseen.length === 0) { changed(threadId); return { action: "proceed" }; }
       }
       const pending = ctx.thread.status === "pending";
+      noteProject(threadId, ctx.thread.projectId);
       if (queued.length === 0 && pending && ctx.initiator === "user") {
         const a = takeArmed(ctx.thread.projectId, ctx.input.text);
         if (a !== null) store.setPref(threadId, a);
@@ -616,12 +629,14 @@ export default async function plugin(bb: BbPluginApi) {
         const t = await bounded(bb.sdk.threads.get({ threadId: i.threadId }), LOOKUP_MS, null);
         if (t) {
           providerId = providerId ?? t.providerId; env = t.environmentId ?? null; project = project ?? t.projectId;
+          noteProject(i.threadId, t.projectId);
           current = await bounded(currentGear(i.threadId, t.status === "pending"), LOOKUP_MS, null);
           tokens = t.status === "pending" ? null : await bounded(contextTokens(i.threadId), LOOKUP_MS, null);
         }
       } catch { /* preview is best effort */ }
-      on = cfg.enabled && (store.getPref(i.threadId) ?? policy.policy.routing.defaultOn);
+      on = cfg.enabled && (store.getPref(i.threadId) ?? (threadProject.has(i.threadId) && offProjects().has(threadProject.get(i.threadId)!) ? false : policy.policy.routing.defaultOn));
     } else {
+      if (i.projectId && offProjects().has(i.projectId)) on = false;
       sweepArmed();
       const a = [...armed.values()].find((v) => v.projectId === i.projectId && norm(v.text) === norm(i.text));
       if (a) on = cfg.enabled && a.enabled;
