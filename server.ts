@@ -15,7 +15,7 @@ import { policyRev } from "./lib/policy-rev";
 import { costUsd, priceFor, tierMultiplier, type Usage } from "./lib/pricing";
 import { decide, type Decision } from "./lib/router";
 import { fingerprint, Store, type DecisionRow, type NewDecision } from "./lib/store";
-import { NOTE_PREFIX, teamRoles, formatBudget, formatRouteNote, gearLabel, guardAction, noteWorthy, providersFor, signalRolesFor, resolveRole, roleTarget, spendTokens } from "./lib/team";
+import { NOTE_PREFIX, RETURN_RULE, teamRoles, formatBudget, formatRouteNote, gearLabel, guardAction, noteWorthy, providersFor, signalRolesFor, resolveRole, roleTarget, spendTokens } from "./lib/team";
 import { TIERS, type Tier } from "./lib/policy";
 
 export { rpcContract };
@@ -62,6 +62,7 @@ export default async function plugin(bb: BbPluginApi) {
     holdEffortFollowsMessage: { type: "boolean", label: "Lower the effort of held messages to their own size", description: "On a long thread Gearshift keeps the model (switching would re-read the context uncached), but a smaller message still gets its own lower effort. Claude Code sends the effort inside the conversation, so the cache stays valid on models that support per-turn effort.", default: true },
     downshiftBias: { type: "boolean", label: "Lean to the lower tier on borderline messages", description: "A message at the very bottom of its size band, or with no clear signal, runs one tier lower. Never higher, and never below trivial.", default: true },
     offProjects: { type: "string", label: "Projects where threads start with Gearshift off", description: "Project IDs, separated by commas or spaces. Threads in these projects are not routed unless you turn Gearshift on for the thread. Use it for crew threads whose model is set when they are spawned.", default: "" },
+    leadGateHosts: { type: "string", label: "Hosts where the lead gate is on", description: "Host IDs, separated by commas or spaces. On these hosts a top-level thread with Gearshift on runs as a lead: its Claude Code session gets GEARSHIFT_ROLE=lead, so the lead-gate hook (gate/install.mjs) denies bulk work and pins sub-agent models, and gearshift_spawn briefs carry the 2k-token return cap. Empty = off everywhere.", default: "" },
     routeNotes: { type: "boolean", label: "Add a team note to medium and larger messages", description: "Tells the agent which sub-agent roles to spawn (gearshift_spawn), on which models, with what budgets. Invisible in the chat.", default: true },
     retentionDays: { type: "number", label: "Days of history kept", description: "Routing decisions older than this are deleted.", default: 90, experimental_schema: z.number().int().min(1).max(3650) },
   });
@@ -210,6 +211,8 @@ export default async function plugin(bb: BbPluginApi) {
     return hit[1].enabled;
   }
   // Projects that start off (setting), and the project of each thread seen, so threadOn works from a thread id alone.
+  const gateHosts = () => new Set(String(cfg.leadGateHosts ?? "").split(/[\s,]+/).filter(Boolean));
+  const gateOnHost = (hostId: string | null | undefined) => !!hostId && gateHosts().has(hostId);
   const offProjects = () => new Set(String(cfg.offProjects ?? "").split(/[\s,]+/).filter(Boolean));
   const threadProject = new Map<string, string>();
   const noteProject = (threadId: string, projectId: string | null | undefined) => { if (projectId) threadProject.set(threadId, projectId); };
@@ -336,6 +339,19 @@ export default async function plugin(bb: BbPluginApi) {
     return { tools: !child && on ? ["gearshift_spawn"] : [], skills: quiet ? [] : ["gearshift"] };
   });
 
+  // Lead gate: on hosts in leadGateHosts, a top-level thread with Gearshift on is a lead. The env marks its
+  // Claude Code session; the hook in gate/lead-gate.mjs does the gating. Read fresh on every thread start.
+  bb.providers.experimental_contributeEnv("claude-code", async (c) => {
+    try {
+      if (!c.threadId || !gateOnHost(c.hostId) || !cfg.enabled) return [];
+      noteProject(c.threadId, c.projectId);
+      if (store.runForChild(c.threadId) || !threadOn(c.threadId)) return [];
+      const t = await bounded(bb.sdk.threads.get({ threadId: c.threadId }), PROVIDER_MS, null);
+      if (!t || (t as { parentThreadId?: string | null }).parentThreadId) return [];
+      return [{ name: "GEARSHIFT_ROLE", value: "lead", reason: "Gearshift lead gate: this thread plans and delegates; bulk work goes to workers" }];
+    } catch (e) { bb.log.warn(`lead gate env failed: ${String(e)}`); return []; }
+  });
+
   /** Catalogs for every provider the team's roles run on (the parent's is passed in). */
   async function catalogsFor(roles: readonly string[], parentProviderId: string, tier: Tier, scope: { environmentId?: string | null; hostId?: string | null; projectId?: string | null }, parentCatalog: CatalogModel[] | null) {
     const out = new Map<string, CatalogModel[]>();
@@ -384,7 +400,7 @@ export default async function plugin(bb: BbPluginApi) {
         projectId: parent.projectId, environment: { type: "reuse", environmentId: parent.environmentId }, parentThreadId,
         providerId: target.providerId, model: g.model, ...(g.effort ? { reasoningLevel: g.effort } : {}), ...(g.serviceTier ? { serviceTier: g.serviceTier } : {}),
         executionInputSources: { providerId: "explicit", model: "explicit", ...(g.effort ? { reasoningLevel: "explicit" as const } : {}), ...(g.serviceTier ? { serviceTier: "explicit" as const } : {}) },
-        title: title ?? `${roleName}`, prompt,
+        title: title ?? `${roleName}`, prompt: gateOnHost(hostId) && !prompt.includes(RETURN_RULE) ? `${prompt}\n\n${RETURN_RULE}` : prompt,
       } as never);
       store.insertRun({ parent_thread_id: parentThreadId, child_thread_id: child.id, role: roleName, tier, provider: target.providerId, model: g.model, model_label: g.label, effort: g.effort, budget: target.budget, started_at: Date.now() });
       changed(parentThreadId);
