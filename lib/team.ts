@@ -92,3 +92,6 @@ export function guardAction(spent: number, budget: number, status: "running" | "
 }
 
 export const TIER_LIST = TIERS;
+
+/** Appended to worker briefs on lead-gate hosts; gate/lead-gate.mjs adds the same line to Agent prompts (kept equal by a test). */
+export const RETURN_RULE = "Return an answer, not a dump: at most about 2000 tokens, a short summary plus file:line pointers. Write anything longer to a file and return its path.";
